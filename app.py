@@ -4,10 +4,13 @@ import re
 import uuid
 import shutil
 import zipfile
+import logging
+import traceback
+import threading
 import subprocess
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 
 import librosa
 import whisper
@@ -17,11 +20,18 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+logger = logging.getLogger("xlights-studio")
+
 app = FastAPI(title="xLights Sync Studio")
 JOBS_DIR = "/tmp/xlights_jobs"
 os.makedirs(JOBS_DIR, exist_ok=True)
 
 LOADED_MODELS = {}
+JOBS: Dict[str, Dict[str, Any]] = {}
 
 CMU_TO_XLIGHTS = {
     "AA": "AI", "AE": "AI", "AH": "AI", "AY": "AI",
@@ -49,6 +59,11 @@ class ExportPayload(BaseModel):
     words: List[TimingItem]
     track_name: str = "Lyrics"
     frame_ms: int = 50
+
+
+def update_job(job_id: str, status: str, message: str, result: Any = None):
+    JOBS[job_id] = {"status": status, "message": message, "result": result}
+    logger.info(f"[Job {job_id}] ({status}) {message}")
 
 
 def snap_ms(seconds: float, frame_ms: int = 50) -> int:
@@ -90,10 +105,13 @@ def build_phonemes(words: List[TimingItem], frame_ms: int = 50) -> List[TimingIt
 
 def run_demucs_stems(mp3_path: str, job_dir: str, frame_ms: int = 50):
     stems_out = os.path.join(job_dir, "stems")
-    subprocess.run(
+    proc = subprocess.run(
         ["demucs", "-n", "htdemucs", "--mp3", "-o", stems_out, mp3_path],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+        capture_output=True, text=True
     )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Demucs failed: {proc.stderr[-400:]}")
+
     song_folder = os.path.splitext(os.path.basename(mp3_path))[0]
     base_stem_dir = os.path.join(stems_out, "htdemucs", song_folder)
 
@@ -116,6 +134,85 @@ def run_demucs_stems(mp3_path: str, job_dir: str, frame_ms: int = 50):
         "drums": extract_onsets(drums_path, "Hit"),
         "bass": extract_onsets(bass_path, "Bass"),
     }
+
+
+def process_job(
+    job_id: str, job_dir: str, orig_base: str, raw_mp3: str, cbr_mp3: str,
+    frame_ms: int, has_xsq: bool, model_size: str, track_name: str, use_demucs: bool
+):
+    try:
+        update_job(job_id, "running", "Step 1/4: Converting MP3 to 192k CBR with FFmpeg...")
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-i", raw_mp3, "-codec:a", "libmp3lame", "-b:a", "192k", cbr_mp3],
+            capture_output=True, text=True
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg failed: {proc.stderr[-400:]}")
+
+        update_job(job_id, "running", "Step 2/4: Detecting beats & BPM with librosa...")
+        y, sr = librosa.load(cbr_mp3, sr=None)
+        duration = float(librosa.get_duration(y=y, sr=sr))
+        tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
+        beat_times = librosa.frames_to_time(beat_frames, sr=sr)
+
+        beats = []
+        for i in range(len(beat_times)):
+            start = snap_ms(beat_times[i], frame_ms)
+            end = snap_ms(beat_times[i + 1], frame_ms) if i + 1 < len(beat_times) else snap_ms(duration, frame_ms)
+            if end > start:
+                beats.append({"label": str((i % 4) + 1), "start": start, "end": end})
+
+        whisper_input = cbr_mp3
+        drums, bass = [], []
+        if use_demucs:
+            update_job(job_id, "running", "Step 3/4: Separating vocals, drums & bass with Demucs...")
+            stems = run_demucs_stems(cbr_mp3, job_dir, frame_ms)
+            whisper_input = stems["vocals_path"]
+            drums = stems["drums"]
+            bass = stems["bass"]
+        else:
+            update_job(job_id, "running", "Step 3/4: Skipping Demucs (disabled)...")
+
+        update_job(job_id, "running", f"Step 4/4: Loading Whisper '{model_size}' model & transcribing lyrics...")
+        if model_size not in LOADED_MODELS:
+            logger.info(f"[Job {job_id}] Downloading/loading Whisper model: {model_size}")
+            LOADED_MODELS[model_size] = whisper.load_model(model_size)
+
+        result = LOADED_MODELS[model_size].transcribe(whisper_input, word_timestamps=True)
+
+        phrases, words = [], []
+        for seg in result.get("segments", []):
+            p_text = seg["text"].strip()
+            p_start, p_end = snap_ms(seg["start"], frame_ms), snap_ms(seg["end"], frame_ms)
+            if p_text and p_end > p_start:
+                phrases.append({"label": p_text, "start": p_start, "end": p_end})
+            for w in seg.get("words", []):
+                w_text = w["word"].strip()
+                w_start, w_end = snap_ms(w["start"], frame_ms), snap_ms(w["end"], frame_ms)
+                if w_text and w_end > w_start:
+                    words.append({"label": w_text, "start": w_start, "end": w_end})
+
+        payload = {
+            "job_id": job_id,
+            "song_name": orig_base,
+            "audio_url": f"/api/audio/{job_id}",
+            "duration": duration,
+            "bpm": round(float(tempo[0]) if hasattr(tempo, "__len__") else float(tempo), 1),
+            "frame_ms": frame_ms,
+            "has_xsq": has_xsq,
+            "track_name": track_name,
+            "beats": beats,
+            "drums": drums,
+            "bass": bass,
+            "phrases": phrases,
+            "words": words,
+        }
+        update_job(job_id, "done", "Ready!", result=payload)
+
+    except Exception as e:
+        tb = traceback.format_exc()
+        logger.error(f"[Job {job_id}] FAILED:\n{tb}")
+        update_job(job_id, "error", f"{type(e).__name__}: {str(e)}")
 
 
 def build_xtiming_xml(name: str, layers: List[List[TimingItem]]) -> str:
@@ -249,11 +346,6 @@ async def analyze_audio(
     with open(raw_mp3, "wb") as f:
         shutil.copyfileobj(mp3.file, f)
 
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", raw_mp3, "-codec:a", "libmp3lame", "-b:a", "192k", cbr_mp3],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
-    )
-
     frame_ms = 50
     has_xsq = False
     if xsq and xsq.filename:
@@ -272,60 +364,23 @@ async def analyze_audio(
     with open(os.path.join(job_dir, "meta.txt"), "w") as f:
         f.write(f"{orig_base}\n{frame_ms}\n{has_xsq}")
 
-    # 1. Beat detection
-    y, sr = librosa.load(cbr_mp3, sr=None)
-    duration = float(librosa.get_duration(y=y, sr=sr))
-    tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
-    beat_times = librosa.frames_to_time(beat_frames, sr=sr)
+    update_job(job_id, "queued", f"Upload received ({mp3.filename}). Starting...")
 
-    beats = []
-    for i in range(len(beat_times)):
-        start = snap_ms(beat_times[i], frame_ms)
-        end = snap_ms(beat_times[i + 1], frame_ms) if i + 1 < len(beat_times) else snap_ms(duration, frame_ms)
-        if end > start:
-            beats.append({"label": str((i % 4) + 1), "start": start, "end": end})
+    thread = threading.Thread(
+        target=process_job,
+        args=(job_id, job_dir, orig_base, raw_mp3, cbr_mp3, frame_ms, has_xsq, model_size, track_name, use_demucs),
+        daemon=True,
+    )
+    thread.start()
 
-    # 2. Optional Demucs stem separation
-    whisper_input = cbr_mp3
-    drums, bass = [], []
-    if use_demucs:
-        stems = run_demucs_stems(cbr_mp3, job_dir, frame_ms)
-        whisper_input = stems["vocals_path"]
-        drums = stems["drums"]
-        bass = stems["bass"]
+    return {"job_id": job_id}
 
-    # 3. Whisper transcription
-    if model_size not in LOADED_MODELS:
-        LOADED_MODELS[model_size] = whisper.load_model(model_size)
-    result = LOADED_MODELS[model_size].transcribe(whisper_input, word_timestamps=True)
 
-    phrases, words = [], []
-    for seg in result.get("segments", []):
-        p_text = seg["text"].strip()
-        p_start, p_end = snap_ms(seg["start"], frame_ms), snap_ms(seg["end"], frame_ms)
-        if p_text and p_end > p_start:
-            phrases.append({"label": p_text, "start": p_start, "end": p_end})
-        for w in seg.get("words", []):
-            w_text = w["word"].strip()
-            w_start, w_end = snap_ms(w["start"], frame_ms), snap_ms(w["end"], frame_ms)
-            if w_text and w_end > w_start:
-                words.append({"label": w_text, "start": w_start, "end": w_end})
-
-    return {
-        "job_id": job_id,
-        "song_name": orig_base,
-        "audio_url": f"/api/audio/{job_id}",
-        "duration": duration,
-        "bpm": round(float(tempo[0]) if hasattr(tempo, "__len__") else float(tempo), 1),
-        "frame_ms": frame_ms,
-        "has_xsq": has_xsq,
-        "track_name": track_name,
-        "beats": beats,
-        "drums": drums,
-        "bass": bass,
-        "phrases": phrases,
-        "words": words,
-    }
+@app.get("/api/status/{job_id}")
+async def get_status(job_id: str):
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return JOBS[job_id]
 
 
 @app.get("/api/audio/{job_id}")
