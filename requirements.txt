@@ -1,0 +1,10 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+torchaudio
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+python-multipart==0.0.9
+librosa==0.10.2.post1
+openai-whisper==20231117
+pronouncing==0.2.0
+demucs==4.0.1
