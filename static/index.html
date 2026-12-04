@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>xLights Sync Studio</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --accent: #6366f1; --green: #10b981;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .container { max-width: 1200px; margin: 0 auto; }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; }
+    .subtitle { color: var(--muted); margin: 0 0 24px; font-size: 0.95rem; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 20px; margin-bottom: 20px;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
+    input[type="file"], input[type="text"], select {
+      width: 100%; padding: 10px; background: #0f172a; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+    }
+    button {
+      background: var(--accent); color: white; border: none; padding: 10px 16px;
+      border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.9rem;
+    }
+    button:hover { opacity: 0.9; }
+    button.secondary { background: #334155; }
+    button.success { background: var(--green); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+    .pill { background: #0f172a; border: 1px solid var(--border); padding: 6px 12px; border-radius: 20px; font-size: 0.85rem; }
+    #waveform { background: #0b1120; border-radius: 8px; padding: 8px; border: 1px solid var(--border); }
+    #timeline { margin-top: 4px; }
+    .status { color: #fbbf24; font-size: 0.9rem; margin-left: 12px; }
+    .hidden { display: none; }
+    .word-list {
+      max-height: 240px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px;
+    }
+    .word-chip {
+      background: #0f172a; border: 1px solid var(--border); border-radius: 6px;
+      padding: 4px 8px; font-size: 0.8rem; cursor: pointer;
+    }
+    .word-chip:hover { border-color: var(--accent); }
+    .word-chip span { color: var(--muted); font-size: 0.72rem; margin-left: 4px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>xLights Sync Studio</h1>
+    <p class="subtitle">Drop an MP3 (and optional .xsq to re-sync) to separate stems, detect beats, align lyrics on a waveform, and export xLights files.</p>
+
+    <div class="card">
+      <form id="uploadForm">
+        <div class="grid">
+          <div>
+            <label>Audio File (.mp3) *</label>
+            <input type="file" id="mp3File" accept=".mp3,audio/*" required />
+          </div>
+          <div>
+            <label>Existing Sequence (.xsq — optional for re-sync)</label>
+            <input type="file" id="xsqFile" accept=".xsq" />
+          </div>
+          <div>
+            <label>Whisper Model</label>
+            <select id="modelSize">
+              <option value="tiny">tiny (fastest)</option>
+              <option value="base" selected>base (balanced)</option>
+              <option value="small">small (better accuracy)</option>
+              <option value="medium">medium (best, slower on CPU)</option>
+            </select>
+          </div>
+          <div>
+            <label>Lyric Track Name</label>
+            <input type="text" id="trackName" value="Lyrics" />
+          </div>
+        </div>
+        <div style="margin-top: 14px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:var(--text);">
+            <input type="checkbox" id="useDemucs" checked />
+            Use Demucs vocal/drum/bass separation (cleaner lyrics + Drum &amp; Bass timing tracks; slower on CPU)
+          </label>
+        </div>
+        <div style="margin-top: 16px; display: flex; align-items: center;">
+          <button type="submit" id="analyzeBtn">Analyze &amp; Build Timeline</button>
+          <span id="statusText" class="status"></span>
+        </div>
+      </form>
+    </div>
+
+    <div id="workspace" class="card hidden">
+      <div class="toolbar">
+        <button id="playBtn">Play / Pause</button>
+        <label style="margin:0; display:flex; align-items:center; gap:6px;">
+          Zoom <input type="range" id="zoomSlider" min="20" max="300" value="60" />
+        </label>
+        <button class="secondary" id="nudgeLeft">Lyrics -50ms</button>
+        <button class="secondary" id="nudgeRight">Lyrics +50ms</button>
+        <button class="secondary" id="toggleBeats">Hide Beats</button>
+        <span class="pill" id="metaBadge"></span>
+        <button class="success" id="exportBtn" style="margin-left:auto;">Export xLights (.zip)</button>
+      </div>
+
+      <div id="waveform"></div>
+      <div id="timeline"></div>
+
+      <p style="font-size:0.82rem; color:var(--muted); margin:12px 0 4px;">
+        <strong>Tip:</strong> Drag any purple lyric block left/right or resize its edges on the waveform to fine-tune sync. Red lines are detected beats. Click any word below to jump to it.
+      </p>
+      <div class="word-list" id="wordList"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import WaveSurfer from 'https://unpkg.com/wavesurfer.js@7/dist/wavesurfer.esm.js';
+    import RegionsPlugin from 'https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.esm.js';
+    import TimelinePlugin from 'https://unpkg.com/wavesurfer.js@7/dist/plugins/timeline.esm.js';
+
+    let ws = null;
+    let wsRegions = null;
+    let state = null;
+    let showBeats = true;
+
+    const statusText = document.getElementById('statusText');
+    const workspace = document.getElementById('workspace');
+
+    function renderRegions() {
+      if (!wsRegions || !state) return;
+      wsRegions.clearRegions();
+
+      if (showBeats) {
+        state.beats.forEach((b, i) => {
+          wsRegions.addRegion({
+            id: `beat-${i}`,
+            start: b.start / 1000,
+            color: b.label === '1' ? 'rgba(239, 68, 68, 0.85)' : 'rgba(239, 68, 68, 0.35)',
+            drag: false,
+            resize: false,
+          });
+        });
+      }
+
+      state.words.forEach((w, i) => {
+        wsRegions.addRegion({
+          id: `word-${i}`,
+          start: w.start / 1000,
+          end: w.end / 1000,
+          content: w.label,
+          color: 'rgba(99, 102, 241, 0.35)',
+          drag: true,
+          resize: true,
+        });
+      });
+
+      const wordList = document.getElementById('wordList');
+      wordList.innerHTML = '';
+      state.words.forEach((w) => {
+        const el = document.createElement('div');
+        el.className = 'word-chip';
+        el.innerHTML = `${w.label}<span>${(w.start / 1000).toFixed(2)}s</span>`;
+        el.onclick = () => { ws.setTime(w.start / 1000); ws.play(); };
+        wordList.appendChild(el);
+      });
+    }
+
+    function nudgeLyrics(deltaMs) {
+      if (!state) return;
+      const shift = (arr) => arr.forEach((item) => {
+        item.start = Math.max(0, item.start + deltaMs);
+        item.end = Math.max(item.start + state.frame_ms, item.end + deltaMs);
+      });
+      shift(state.words);
+      shift(state.phrases);
+      renderRegions();
+    }
+
+    document.getElementById('uploadForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const mp3 = document.getElementById('mp3File').files[0];
+      if (!mp3) return;
+
+      const formData = new FormData();
+      formData.append('mp3', mp3);
+      const xsq = document.getElementById('xsqFile').files[0];
+      if (xsq) formData.append('xsq', xsq);
+      formData.append('model_size', document.getElementById('modelSize').value);
+      formData.append('track_name', document.getElementById('trackName').value || 'Lyrics');
+      formData.append('use_demucs', document.getElementById('useDemucs').checked ? 'true' : 'false');
+
+      const btn = document.getElementById('analyzeBtn');
+      btn.disabled = true;
+      statusText.textContent = 'Processing audio, stems, beats & lyrics... (this may take 1-3 minutes on CPU)';
+
+      try {
+        const res = await fetch('/api/analyze', { method: 'POST', body: formData });
+        if (!res.ok) throw new Error(await res.text());
+        state = await res.json();
+
+        workspace.classList.remove('hidden');
+        document.getElementById('metaBadge').textContent =
+          `${state.bpm} BPM • ${state.frame_ms}ms • ${state.words.length} words • ${state.drums.length} drum hits • ${state.has_xsq ? 'Re-sync' : 'New'}`;
+
+        if (ws) ws.destroy();
+        wsRegions = RegionsPlugin.create();
+        ws = WaveSurfer.create({
+          container: '#waveform',
+          waveColor: '#475569',
+          progressColor: '#818cf8',
+          cursorColor: '#f8fafc',
+          height: 150,
+          minPxPerSec: 60,
+          plugins: [wsRegions, TimelinePlugin.create({ container: '#timeline' })],
+        });
+
+        ws.load(state.audio_url);
+        ws.on('ready', () => renderRegions());
+
+        wsRegions.on('region-updated', (region) => {
+          if (region.id.startsWith('word-')) {
+            const idx = parseInt(region.id.split('-')[1], 10);
+            const snap = (s) => Math.round((s * 1000) / state.frame_ms) * state.frame_ms;
+            state.words[idx].start = snap(region.start);
+            state.words[idx].end = Math.max(state.words[idx].start + state.frame_ms, snap(region.end));
+          }
+        });
+
+        statusText.textContent = 'Ready!';
+      } catch (err) {
+        statusText.textContent = 'Error: ' + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('playBtn').onclick = () => ws && ws.playPause();
+    document.getElementById('zoomSlider').oninput = (e) => ws && ws.zoom(Number(e.target.value));
+    document.getElementById('nudgeLeft').onclick = () => nudgeLyrics(-50);
+    document.getElementById('nudgeRight').onclick = () => nudgeLyrics(50);
+    document.getElementById('toggleBeats').onclick = (e) => {
+      showBeats = !showBeats;
+      e.target.textContent = showBeats ? 'Hide Beats' : 'Show Beats';
+      renderRegions();
+    };
+
+    document.getElementById('exportBtn').onclick = async () => {
+      if (!state) return;
+      const btn = document.getElementById('exportBtn');
+      btn.disabled = true;
+      btn.textContent = 'Packaging...';
+
+      const res = await fetch(`/api/export/${state.job_id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          beats: state.beats,
+          drums: state.drums,
+          bass: state.bass,
+          phrases: state.phrases,
+          words: state.words,
+          track_name: state.track_name,
+          frame_ms: state.frame_ms,
+        }),
+      });
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${state.song_name}_xlights.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      btn.disabled = false;
+      btn.textContent = 'Export xLights (.zip)';
+    };
+  </script>
+</body>
+</html>
