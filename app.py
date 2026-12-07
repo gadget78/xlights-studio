@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from xml.dom import minidom
 from typing import List, Optional, Dict, Any
 
+import numpy as np
 import librosa
 import whisper
 import pronouncing
@@ -44,7 +45,6 @@ CMU_TO_XLIGHTS = {
     "W":  "WQ", "R":  "WQ",
 }
 
-# Singing-weighted phoneme durations: singers sustain vowels, not consonants
 PHONEME_WEIGHTS = {
     "AI": 3.0, "E": 3.0, "O": 3.0, "U": 3.0,
     "L": 1.2, "WQ": 1.2, "FV": 1.0,
@@ -68,9 +68,64 @@ class ExportPayload(BaseModel):
     frame_ms: int = 50
 
 
-def update_job(job_id: str, status: str, message: str, result: Any = None):
-    JOBS[job_id] = {"status": status, "message": message, "result": result}
-    logger.info(f"[Job {job_id}] ({status}) {message}")
+def init_job(job_id: str, message: str, use_demucs: bool):
+    steps = [
+        {"id": "ffmpeg", "label": "1. Convert to CBR MP3", "status": "pending", "progress": 0, "detail": "Waiting..."},
+        {"id": "beats", "label": "2. Beats, BPM & Time Sig", "status": "pending", "progress": 0, "detail": "Waiting..."},
+        {
+            "id": "demucs",
+            "label": "3. Demucs Stem Separation",
+            "status": "skipped" if not use_demucs else "pending",
+            "progress": 100 if not use_demucs else 0,
+            "detail": "Disabled" if not use_demucs else "Waiting...",
+        },
+        {"id": "whisper", "label": "4. Whisper Lyrics & Phonemes", "status": "pending", "progress": 0, "detail": "Waiting..."},
+    ]
+    JOBS[job_id] = {
+        "status": "queued",
+        "message": message,
+        "progress": 2,
+        "steps": steps,
+        "result": None,
+    }
+    logger.info(f"[Job {job_id}] (queued) {message}")
+
+
+def update_step(
+    job_id: str, step_id: str, step_status: str, step_progress: int, detail: str,
+    overall_progress: int, overall_message: str
+):
+    job = JOBS[job_id]
+    for s in job["steps"]:
+        if s["id"] == step_id:
+            s["status"] = step_status
+            s["progress"] = max(0, min(100, step_progress))
+            s["detail"] = detail
+            break
+    job["status"] = "running"
+    job["progress"] = max(0, min(100, overall_progress))
+    job["message"] = overall_message
+    logger.info(f"[Job {job_id}] ({overall_progress}% | {step_id}:{step_progress}%) {overall_message}")
+
+
+def finish_job(job_id: str, result: Any):
+    job = JOBS[job_id]
+    job["status"] = "done"
+    job["progress"] = 100
+    job["message"] = "All steps complete!"
+    job["result"] = result
+    logger.info(f"[Job {job_id}] (done 100%) Ready!")
+
+
+def fail_job(job_id: str, error_msg: str):
+    job = JOBS[job_id]
+    for s in job["steps"]:
+        if s["status"] == "running":
+            s["status"] = "error"
+            s["detail"] = error_msg
+    job["status"] = "error"
+    job["message"] = error_msg
+    logger.error(f"[Job {job_id}] (error) {error_msg}")
 
 
 def snap_ms(seconds: float, frame_ms: int = 50) -> int:
@@ -83,27 +138,64 @@ def prettify_xml(elem: ET.Element) -> str:
     return "\n".join([line for line in pretty.splitlines() if line.strip()])
 
 
-def detect_lyric_track_name(root: ET.Element) -> str:
-    """Detect the existing lyric track linked to Faces effects or a 3-layer timing track."""
-    # 1. Check EffectDB for Faces effects referencing a timing track
+def inspect_xsq_root(root: ET.Element) -> Dict[str, Any]:
+    t_node = root.find("./head/sequenceTiming")
+    frame_ms = int(re.search(r"\d+", t_node.text).group()) if (t_node is not None and t_node.text) else 50
+
+    m_node = root.find("./head/mediaFile")
+    media_file = os.path.basename(m_node.text.strip()) if (m_node is not None and m_node.text) else ""
+
+    faces_tracks = []
     for eff in root.findall("./EffectDB/Effect"):
         if eff.text and "E_CHOICE_Faces_TimingTrack=" in eff.text:
             match = re.search(r"E_CHOICE_Faces_TimingTrack=([^,]+)", eff.text)
             if match:
-                detected = match.group(1).strip()
-                if detected:
-                    logger.info(f"Auto-detected Faces lyric track from EffectDB: '{detected}'")
-                    return detected
+                name = match.group(1).strip()
+                if name and name not in faces_tracks:
+                    faces_tracks.append(name)
 
-    # 2. Fallback: find any timing element with 3 EffectLayers (Phrases, Words, Phonemes)
+    timing_tracks = []
+    three_layer_tracks = []
     for el in root.findall("./ElementEffects/Element[@type='timing']"):
-        if len(el.findall("EffectLayer")) >= 3:
-            name = el.get("name", "").strip()
-            if name:
-                logger.info(f"Auto-detected 3-layer lyric track: '{name}'")
-                return name
+        name = el.get("name", "").strip()
+        layers = len(el.findall("EffectLayer"))
+        if name:
+            timing_tracks.append({
+                "name": name,
+                "layers": layers,
+                "linked_to_faces": name in faces_tracks,
+            })
+            if layers >= 3:
+                three_layer_tracks.append(name)
 
-    return "Lyrics"
+    recommended = (
+        faces_tracks[0] if faces_tracks
+        else (three_layer_tracks[0] if three_layer_tracks else "Lyrics")
+    )
+
+    return {
+        "frame_ms": frame_ms,
+        "media_file": media_file,
+        "faces_tracks": faces_tracks,
+        "timing_tracks": timing_tracks,
+        "recommended_track": recommended,
+    }
+
+
+def detect_beats_per_bar(y, sr, beat_frames) -> int:
+    if len(beat_frames) < 12:
+        return 4
+    onset_env = librosa.onset.onset_strength(y=y, sr=sr)
+    valid = beat_frames[beat_frames < len(onset_env)]
+    if len(valid) < 12:
+        return 4
+    strengths = onset_env[valid]
+    strengths = strengths - np.mean(strengths)
+    if np.std(strengths) == 0:
+        return 4
+    ac3 = float(np.mean(strengths[:-3] * strengths[3:]))
+    ac4 = float(np.mean(strengths[:-4] * strengths[4:]))
+    return 3 if (ac3 > ac4 * 1.15 and ac3 > 0) else 4
 
 
 def word_to_phonemes(word: str) -> List[str]:
@@ -118,7 +210,6 @@ def word_to_phonemes(word: str) -> List[str]:
 
 
 def build_phonemes(words: List[TimingItem], frame_ms: int = 50) -> List[TimingItem]:
-    """Distribute phonemes across each word using singing-weighted vowel durations."""
     phonemes = []
     for w in words:
         total_ms = w.end - w.start
@@ -146,15 +237,53 @@ def build_phonemes(words: List[TimingItem], frame_ms: int = 50) -> List[TimingIt
     return phonemes
 
 
-def run_demucs_stems(mp3_path: str, job_dir: str, frame_ms: int = 50):
+def run_demucs_stems(job_id: str, mp3_path: str, job_dir: str, frame_ms: int = 50):
     stems_out = os.path.join(job_dir, "stems")
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         ["demucs", "-n", "htdemucs", "--mp3", "-o", stems_out, mp3_path],
-        capture_output=True, text=True
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
     )
-    if proc.returncode != 0:
-        raise RuntimeError(f"Demucs failed: {proc.stderr[-400:]}")
 
+    err_tail = []
+    buf = ""
+    last_pct = -1
+    while True:
+        ch = proc.stderr.read(1)
+        if not ch and proc.poll() is not None:
+            break
+        if ch in ("\r", "\n"):
+            line = buf.strip()
+            if line:
+                err_tail.append(line)
+                if len(err_tail) > 15:
+                    err_tail.pop(0)
+                m = re.search(r"(\d+)%", line)
+                if m:
+                    pct = int(m.group(1))
+                    if pct != last_pct:
+                        last_pct = pct
+                        step_pct = int(pct * 0.9)
+                        overall = 25 + int(step_pct * 0.5)
+                        update_step(
+                            job_id, "demucs", "running", step_pct,
+                            f"Separating stems ({pct}%)...",
+                            overall, f"Step 3/4: Separating stems with Demucs ({pct}%)..."
+                        )
+            buf = ""
+        else:
+            buf += ch
+
+    if proc.returncode != 0:
+        raise RuntimeError(f"Demucs failed: {' | '.join(err_tail[-4:])}")
+
+    update_step(
+        job_id, "demucs", "running", 94,
+        "Extracting Drum & Bass hits...",
+        72, "Step 3/4: Extracting Drum & Bass onset hits..."
+    )
     song_folder = os.path.splitext(os.path.basename(mp3_path))[0]
     base_stem_dir = os.path.join(stems_out, "htdemucs", song_folder)
 
@@ -172,11 +301,15 @@ def run_demucs_stems(mp3_path: str, job_dir: str, frame_ms: int = 50):
             hits.append({"label": label, "start": start, "end": start + frame_ms})
         return hits
 
-    return {
-        "vocals_path": vocals_path,
-        "drums": extract_onsets(drums_path, "Hit"),
-        "bass": extract_onsets(bass_path, "Bass"),
-    }
+    drums = extract_onsets(drums_path, "Hit")
+    bass = extract_onsets(bass_path, "Bass")
+    update_step(
+        job_id, "demucs", "done", 100,
+        f"Done ({len(drums)} drum, {len(bass)} bass hits)",
+        75, "Step 3/4: Demucs complete"
+    )
+
+    return {"vocals_path": vocals_path, "drums": drums, "bass": bass}
 
 
 def process_job(
@@ -185,45 +318,74 @@ def process_job(
     use_demucs: bool, beats_per_bar: int
 ):
     try:
-        update_job(job_id, "running", "Step 1/4: Converting MP3 to 192k CBR with FFmpeg...")
+        # Step 1: FFmpeg CBR
+        update_step(job_id, "ffmpeg", "running", 35, "Converting to 192k CBR...", 6, "Step 1/4: Converting MP3 to 192k CBR...")
         proc = subprocess.run(
             ["ffmpeg", "-y", "-i", raw_mp3, "-codec:a", "libmp3lame", "-b:a", "192k", cbr_mp3],
             capture_output=True, text=True
         )
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg failed: {proc.stderr[-400:]}")
+        update_step(job_id, "ffmpeg", "done", 100, "Converted to 192k CBR", 12, "Step 1/4: CBR conversion complete")
 
-        update_job(job_id, "running", f"Step 2/4: Detecting beats ({beats_per_bar} beats/bar) with librosa...")
+        # Step 2: Beats & Time Signature
+        update_step(job_id, "beats", "running", 35, "Analyzing tempo & beats...", 16, "Step 2/4: Detecting beats & BPM...")
         y, sr = librosa.load(cbr_mp3, sr=None)
         duration = float(librosa.get_duration(y=y, sr=sr))
         tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
         beat_times = librosa.frames_to_time(beat_frames, sr=sr)
+
+        auto_sig = beats_per_bar == 0
+        resolved_bpb = detect_beats_per_bar(y, sr, beat_frames) if auto_sig else beats_per_bar
+        bpm_val = round(float(tempo[0]) if hasattr(tempo, "__len__") else float(tempo), 1)
 
         beats = []
         for i in range(len(beat_times)):
             start = snap_ms(beat_times[i], frame_ms)
             end = snap_ms(beat_times[i + 1], frame_ms) if i + 1 < len(beat_times) else snap_ms(duration, frame_ms)
             if end > start:
-                beats.append({"label": str((i % beats_per_bar) + 1), "start": start, "end": end})
+                beats.append({"label": str((i % resolved_bpb) + 1), "start": start, "end": end})
 
+        update_step(
+            job_id, "beats", "done", 100,
+            f"{bpm_val} BPM ({resolved_bpb}/bar{' auto' if auto_sig else ''})",
+            25, "Step 2/4: Beat detection complete"
+        )
+
+        # Step 3: Demucs
         whisper_input = cbr_mp3
         drums, bass = [], []
         if use_demucs:
-            update_job(job_id, "running", "Step 3/4: Separating vocals, drums & bass with Demucs...")
-            stems = run_demucs_stems(cbr_mp3, job_dir, frame_ms)
+            update_step(job_id, "demucs", "running", 5, "Loading Demucs model...", 26, "Step 3/4: Loading Demucs model...")
+            stems = run_demucs_stems(job_id, cbr_mp3, job_dir, frame_ms)
             whisper_input = stems["vocals_path"]
             drums = stems["drums"]
             bass = stems["bass"]
-        else:
-            update_job(job_id, "running", "Step 3/4: Skipping Demucs (disabled)...")
 
-        update_job(job_id, "running", f"Step 4/4: Loading Whisper '{model_size}' model & transcribing lyrics...")
+        # Step 4: Whisper & Phonemes
+        update_step(
+            job_id, "whisper", "running", 15,
+            f"Loading '{model_size}' model...",
+            78 if use_demucs else 40,
+            f"Step 4/4: Loading Whisper '{model_size}' model..."
+        )
         if model_size not in LOADED_MODELS:
             logger.info(f"[Job {job_id}] Downloading/loading Whisper model: {model_size}")
             LOADED_MODELS[model_size] = whisper.load_model(model_size)
 
+        update_step(
+            job_id, "whisper", "running", 45,
+            "Transcribing word timestamps...",
+            85 if use_demucs else 65,
+            f"Step 4/4: Transcribing lyrics with Whisper '{model_size}'..."
+        )
         result = LOADED_MODELS[model_size].transcribe(whisper_input, word_timestamps=True)
 
+        update_step(
+            job_id, "whisper", "running", 88,
+            "Building vowel-weighted phonemes...",
+            95, "Step 4/4: Building vowel-weighted phonemes..."
+        )
         phrases, words = [], []
         for seg in result.get("segments", []):
             p_text = seg["text"].strip()
@@ -236,14 +398,24 @@ def process_job(
                 if w_text and w_end > w_start:
                     words.append({"label": w_text, "start": w_start, "end": w_end})
 
+        word_models = [TimingItem(**w) for w in words]
+        phonemes = [p.model_dump() for p in build_phonemes(word_models, frame_ms)]
+
+        update_step(
+            job_id, "whisper", "done", 100,
+            f"{len(words)} words, {len(phonemes)} phonemes",
+            100, "All steps complete!"
+        )
+
         payload = {
             "job_id": job_id,
             "song_name": orig_base,
             "audio_url": f"/api/audio/{job_id}",
             "duration": duration,
-            "bpm": round(float(tempo[0]) if hasattr(tempo, "__len__") else float(tempo), 1),
+            "bpm": bpm_val,
             "frame_ms": frame_ms,
-            "beats_per_bar": beats_per_bar,
+            "beats_per_bar": resolved_bpb,
+            "auto_sig": auto_sig,
             "has_xsq": has_xsq,
             "track_name": track_name,
             "beats": beats,
@@ -251,13 +423,14 @@ def process_job(
             "bass": bass,
             "phrases": phrases,
             "words": words,
+            "phonemes": phonemes,
         }
-        update_job(job_id, "done", "Ready!", result=payload)
+        finish_job(job_id, payload)
 
     except Exception as e:
         tb = traceback.format_exc()
         logger.error(f"[Job {job_id}] FAILED:\n{tb}")
-        update_job(job_id, "error", f"{type(e).__name__}: {str(e)}")
+        fail_job(job_id, f"{type(e).__name__}: {str(e)}")
 
 
 def build_xtiming_xml(name: str, layers: List[List[TimingItem]]) -> str:
@@ -367,9 +540,21 @@ def patch_existing_xsq_xml(
 
     upsert_timing(track_name, lyric_layers)
     upsert_timing("Beats (Auto)", [beats])
-    upsert_timing("Drums (Auto)", [drums])
-    upsert_timing("Bass (Auto)", [bass])
+    if drums:
+        upsert_timing("Drums (Auto)", [drums])
+    if bass:
+        upsert_timing("Bass (Auto)", [bass])
     return prettify_xml(root)
+
+
+@app.post("/api/inspect-xsq")
+async def inspect_xsq(xsq: UploadFile = File(...)):
+    try:
+        content = await xsq.read()
+        root = ET.fromstring(content)
+        return inspect_xsq_root(root)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not parse .xsq: {e}")
 
 
 @app.post("/api/analyze")
@@ -379,7 +564,7 @@ async def analyze_audio(
     model_size: str = Form("base"),
     track_name: str = Form("Auto"),
     use_demucs: bool = Form(True),
-    beats_per_bar: int = Form(4),
+    beats_per_bar: int = Form(0),
 ):
     job_id = str(uuid.uuid4())[:8]
     job_dir = os.path.join(JOBS_DIR, job_id)
@@ -403,11 +588,10 @@ async def analyze_audio(
         has_xsq = True
         try:
             root = ET.parse(xsq_path).getroot()
-            t_node = root.find("./head/sequenceTiming")
-            if t_node is not None and t_node.text:
-                frame_ms = int(re.search(r"\d+", t_node.text).group())
+            info = inspect_xsq_root(root)
+            frame_ms = info["frame_ms"]
             if not resolved_track_name or resolved_track_name.lower() == "auto":
-                resolved_track_name = detect_lyric_track_name(root)
+                resolved_track_name = info["recommended_track"]
         except Exception as e:
             logger.warning(f"Could not parse .xsq metadata: {e}")
             frame_ms = 50
@@ -418,14 +602,14 @@ async def analyze_audio(
     with open(os.path.join(job_dir, "meta.txt"), "w") as f:
         f.write(f"{orig_base}\n{frame_ms}\n{has_xsq}")
 
-    update_job(job_id, "queued", f"Upload received ({mp3.filename}). Target lyric track: '{resolved_track_name}'. Starting...")
+    init_job(job_id, f"Upload received ({mp3.filename}). Target lyric track: '{resolved_track_name}'.", use_demucs)
 
     thread = threading.Thread(
         target=process_job,
         args=(
             job_id, job_dir, orig_base, raw_mp3, cbr_mp3,
             frame_ms, has_xsq, model_size, resolved_track_name,
-            use_demucs, max(1, beats_per_bar)
+            use_demucs, max(0, beats_per_bar)
         ),
         daemon=True,
     )
