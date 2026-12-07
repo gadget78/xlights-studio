@@ -216,9 +216,9 @@
 
       <div class="legend">
         <span><i class="dot" style="background:rgba(239,68,68,0.85)"></i>Beat 1 (Bar)</span>
-        <span><i class="dot" style="background:rgba(99,102,241,0.5)"></i>Words (drag/resize)</span>
-        <span><i class="dot" style="background:rgba(16,185,129,0.55)"></i>Sustained Vowels (AI, E, O, U)</span>
-        <span><i class="dot" style="background:rgba(245,158,11,0.45)"></i>Quick Consonants (MBP, FV, etc)</span>
+        <span><i class="dot" style="background:rgba(99,102,241,0.55)"></i>Top Row: Words (drag/resize)</span>
+        <span><i class="dot" style="background:rgba(16,185,129,0.55)"></i>Bottom Row: Vowels (AI, E, O, U)</span>
+        <span><i class="dot" style="background:rgba(245,158,11,0.45)"></i>Bottom Row: Consonants (MBP, FV, etc)</span>
       </div>
 
       <!-- Roll-up Word List -->
@@ -500,7 +500,6 @@
         drawPixelArc(ax, 342, 76, 56, Math.PI, Math.PI * 2, 15, lit ? 3.8 : 2.6, col, lit ? 14 : 3);
       });
 
-      // On-canvas HUD labels
       if (showLabels) {
         drawTag(450, 44, `ROOFLINE ← ${FEED_NAMES[roofKey]}`);
         drawTag(150, 256, `MINI-TREE L ← ${FEED_NAMES[treeKey]}`);
@@ -606,47 +605,78 @@
       }
     });
 
+    function styleRegion(reg, rowType) {
+      if (!reg || !reg.element) return;
+      const el = reg.element;
+      if (rowType === 'beat') {
+        el.style.zIndex = '1';
+      } else if (rowType === 'word') {
+        el.style.top = '0%';
+        el.style.bottom = 'auto';
+        el.style.height = '45%';
+        el.style.zIndex = '3';
+        el.style.borderBottom = '1px solid rgba(129, 140, 248, 0.7)';
+        el.style.fontSize = '12px';
+        el.style.fontWeight = '600';
+        el.style.color = '#f8fafc';
+        el.style.overflow = 'hidden';
+      } else if (rowType === 'phoneme') {
+        el.style.top = 'auto';
+        el.style.bottom = '0%';
+        el.style.height = '38%';
+        el.style.zIndex = '2';
+        el.style.borderTop = '1px solid rgba(255, 255, 255, 0.25)';
+        el.style.fontSize = '10px';
+        el.style.fontWeight = '600';
+        el.style.color = '#f8fafc';
+        el.style.overflow = 'hidden';
+      }
+    }
+
     function renderRegions() {
       if (!wsRegions || !state) return;
       wsRegions.clearRegions();
 
       if (showBeats) {
         state.beats.forEach((b, i) => {
-          wsRegions.addRegion({
+          const reg = wsRegions.addRegion({
             id: `beat-${i}`,
             start: b.start / 1000,
             color: b.label === '1' ? 'rgba(239, 68, 68, 0.85)' : 'rgba(239, 68, 68, 0.3)',
             drag: false,
             resize: false,
           });
+          styleRegion(reg, 'beat');
         });
       }
 
       if (showPhonemes && state.phonemes) {
         state.phonemes.forEach((p, i) => {
           const isVowel = VOWELS.has(p.label);
-          wsRegions.addRegion({
+          const reg = wsRegions.addRegion({
             id: `ph-${i}`,
             start: p.start / 1000,
             end: p.end / 1000,
             content: p.label,
-            color: isVowel ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.25)',
+            color: isVowel ? 'rgba(16, 185, 129, 0.42)' : 'rgba(245, 158, 11, 0.35)',
             drag: false,
             resize: false,
           });
+          styleRegion(reg, 'phoneme');
         });
       }
 
       state.words.forEach((w, i) => {
-        wsRegions.addRegion({
+        const reg = wsRegions.addRegion({
           id: `word-${i}`,
           start: w.start / 1000,
           end: w.end / 1000,
           content: w.label,
-          color: 'rgba(99, 102, 241, 0.28)',
+          color: 'rgba(99, 102, 241, 0.42)',
           drag: true,
           resize: true,
         });
+        styleRegion(reg, 'word');
       });
 
       document.getElementById('wordPanelTitle').textContent =
@@ -746,7 +776,7 @@
           waveColor: '#475569',
           progressColor: '#818cf8',
           cursorColor: '#f8fafc',
-          height: 160,
+          height: 170,
           minPxPerSec: 80,
           plugins: [wsRegions, TimelinePlugin.create({ container: '#timeline' })],
         });
@@ -761,8 +791,29 @@
           if (region.id.startsWith('word-')) {
             const idx = parseInt(region.id.split('-')[1], 10);
             const snap = (s) => Math.round((s * 1000) / state.frame_ms) * state.frame_ms;
-            state.words[idx].start = snap(region.start);
-            state.words[idx].end = Math.max(state.words[idx].start + state.frame_ms, snap(region.end));
+            const oldStart = state.words[idx].start;
+            const oldEnd = state.words[idx].end;
+            const oldDur = Math.max(state.frame_ms, oldEnd - oldStart);
+
+            const newStart = snap(region.start);
+            const newEnd = Math.max(newStart + state.frame_ms, snap(region.end));
+            const newDur = newEnd - newStart;
+
+            state.words[idx].start = newStart;
+            state.words[idx].end = newEnd;
+
+            // Keep child phonemes aligned with the dragged/resized word
+            if (state.phonemes) {
+              state.phonemes.forEach((p) => {
+                if (p.start >= oldStart && p.end <= oldEnd) {
+                  const rStart = (p.start - oldStart) / oldDur;
+                  const rEnd = (p.end - oldStart) / oldDur;
+                  p.start = newStart + Math.round((rStart * newDur) / state.frame_ms) * state.frame_ms;
+                  p.end = Math.max(p.start + state.frame_ms, newStart + Math.round((rEnd * newDur) / state.frame_ms) * state.frame_ms);
+                }
+              });
+              renderRegions();
+            }
           }
         });
 
