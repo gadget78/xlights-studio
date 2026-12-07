@@ -7,7 +7,7 @@
   <style>
     :root {
       --bg: #0f172a; --card: #1e293b; --border: #334155;
-      --text: #f8fafc; --muted: #94a3b8; --accent: #6366f1; --green: #10b981;
+      --text: #f8fafc; --muted: #94a3b8; --accent: #6366f1; --green: #10b981; --red: #ef4444;
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
@@ -44,17 +44,81 @@
     .pill { background: #0f172a; border: 1px solid var(--border); padding: 6px 12px; border-radius: 20px; font-size: 0.85rem; }
     #waveform { background: #0b1120; border-radius: 8px; padding: 8px; border: 1px solid var(--border); }
     #timeline { margin-top: 4px; }
-    .status { color: #fbbf24; font-size: 0.9rem; margin-left: 12px; }
     .hidden { display: none; }
+    .xsq-info {
+      margin-top: 14px; padding: 12px 14px; background: #0f172a;
+      border: 1px solid #475569; border-radius: 8px; font-size: 0.85rem;
+    }
+    .xsq-info strong { color: #a5b4fc; }
+    .progress-box { margin-top: 18px; padding: 14px; background: #0f172a; border: 1px solid var(--border); border-radius: 10px; }
+    .progress-header { display: flex; justify-content: space-between; font-size: 0.9rem; font-weight: 600; margin-bottom: 6px; color: #fbbf24; }
+    .progress-track { width: 100%; height: 10px; background: #1e293b; border-radius: 999px; overflow: hidden; }
+    .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #6366f1, #10b981); transition: width 0.35s ease; }
+    .steps-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 14px; }
+    .step-card { background: #1e293b; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .step-card.running { border-color: var(--accent); }
+    .step-card.done { border-color: var(--green); }
+    .step-card.error { border-color: var(--red); }
+    .step-card.skipped { opacity: 0.55; }
+    .step-top { display: flex; justify-content: space-between; font-size: 0.82rem; font-weight: 600; margin-bottom: 4px; }
+    .step-detail { font-size: 0.76rem; color: var(--muted); margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .step-bar { width: 100%; height: 6px; background: #0f172a; border-radius: 999px; overflow: hidden; }
+    .step-bar-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.3s ease; }
+    .step-card.done .step-bar-fill { background: var(--green); }
+    .step-card.error .step-bar-fill { background: var(--red); }
+    .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.8rem; color: var(--muted); margin: 10px 0 4px; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: middle; }
+
+    details.collapsible {
+      margin-top: 14px; background: #0f172a; border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 14px;
+    }
+    details.collapsible summary {
+      cursor: pointer; font-weight: 600; font-size: 0.9rem; color: var(--text);
+      list-style: none; display: flex; justify-content: space-between; align-items: center;
+    }
+    details.collapsible summary::-webkit-details-marker { display: none; }
+    details.collapsible summary::after { content: "▼"; font-size: 0.75rem; color: var(--muted); transition: transform 0.2s; }
+    details.collapsible[open] summary::after { transform: rotate(180deg); }
     .word-list {
-      max-height: 240px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px;
+      max-height: 200px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px;
     }
     .word-chip {
-      background: #0f172a; border: 1px solid var(--border); border-radius: 6px;
+      background: #1e293b; border: 1px solid var(--border); border-radius: 6px;
       padding: 4px 8px; font-size: 0.8rem; cursor: pointer;
     }
     .word-chip:hover { border-color: var(--accent); }
     .word-chip span { color: var(--muted); font-size: 0.72rem; margin-left: 4px; }
+
+    /* LED Visualizer & Feed Patch Panel */
+    .viz-panel {
+      margin-top: 18px; background: #060913; border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px;
+    }
+    .viz-header {
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 0.88rem;
+    }
+    .viz-readout { font-family: ui-monospace, monospace; color: #34d399; font-size: 0.85rem; }
+    #ledCanvas {
+      width: 100%; height: auto; display: block; border-radius: 8px;
+      background: radial-gradient(circle at 50% 45%, #111827 0%, #030712 100%);
+      border: 1px solid #1f2937;
+    }
+    .patch-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 10px; margin-top: 12px;
+    }
+    .patch-card {
+      background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    }
+    .patch-card .prop-title { font-size: 0.84rem; font-weight: 600; margin-bottom: 2px; }
+    .patch-card .prop-sub { font-size: 0.74rem; color: var(--muted); margin-bottom: 8px; }
+    .patch-card select { padding: 6px 8px; font-size: 0.82rem; }
+    .patch-locked {
+      background: #1e293b; border: 1px dashed var(--border); border-radius: 6px;
+      padding: 6px 8px; font-size: 0.8rem; color: #34d399;
+    }
   </style>
 </head>
 <body>
@@ -62,7 +126,7 @@
     <div class="header">
       <div>
         <h1>xLights Sync Studio</h1>
-        <p class="subtitle">Drop an MP3 (and optional .xsq to re-sync) to separate stems, detect beats, align lyrics on a waveform, and export xLights files.</p>
+        <p class="subtitle">Drop an MP3 (and optional .xsq to re-sync) to separate stems, detect beats, visualize vowel-weighted phonemes, and preview your LED show.</p>
       </div>
       <a class="gh-link" href="https://github.com/gadget78/xlights-studio" target="_blank" rel="noopener noreferrer">
         GitHub Repo ↗
@@ -92,7 +156,8 @@
           <div>
             <label>Time Signature</label>
             <select id="beatsPerBar">
-              <option value="4" selected>4/4 (Standard - 4 beats)</option>
+              <option value="0" selected>Auto (detect 4/4 vs 3/4)</option>
+              <option value="4">4/4 (Standard - 4 beats)</option>
               <option value="3">3/4 (Waltz - 3 beats)</option>
               <option value="6">6/8 (Compound - 6 beats)</option>
               <option value="2">2/4 (March - 2 beats)</option>
@@ -100,19 +165,34 @@
             </select>
           </div>
           <div>
-            <label>Lyric Track Name</label>
+            <label>Target Lyric Track</label>
+            <select id="trackSelect" class="hidden" style="margin-bottom:6px;"></select>
             <input type="text" id="trackName" value="Auto" placeholder="Auto (detect from .xsq)" />
           </div>
         </div>
+
+        <div id="xsqInfo" class="xsq-info hidden"></div>
+
         <div style="margin-top: 14px;">
           <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:var(--text);">
             <input type="checkbox" id="useDemucs" checked />
             Use Demucs vocal/drum/bass separation (cleaner lyrics + Drum &amp; Bass timing tracks; slower on CPU)
           </label>
         </div>
-        <div style="margin-top: 16px; display: flex; align-items: center;">
+
+        <div style="margin-top: 16px;">
           <button type="submit" id="analyzeBtn">Analyze &amp; Build Timeline</button>
-          <span id="statusText" class="status"></span>
+        </div>
+
+        <div id="progressBox" class="progress-box hidden">
+          <div class="progress-header">
+            <span id="statusText">Overall Progress</span>
+            <span id="progressMeta">0% • 00:00</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+          <div class="steps-grid" id="stepsGrid"></div>
         </div>
       </form>
     </div>
@@ -121,11 +201,12 @@
       <div class="toolbar">
         <button id="playBtn">Play / Pause</button>
         <label style="margin:0; display:flex; align-items:center; gap:6px;">
-          Zoom <input type="range" id="zoomSlider" min="20" max="300" value="60" />
+          Zoom <input type="range" id="zoomSlider" min="20" max="400" value="80" />
         </label>
         <button class="secondary" id="nudgeLeft">Lyrics -50ms</button>
         <button class="secondary" id="nudgeRight">Lyrics +50ms</button>
         <button class="secondary" id="toggleBeats">Hide Beats</button>
+        <button class="secondary" id="togglePhonemes">Hide Phonemes</button>
         <span class="pill" id="metaBadge"></span>
         <button class="success" id="exportBtn" style="margin-left:auto;">Export xLights (.zip)</button>
       </div>
@@ -133,10 +214,74 @@
       <div id="waveform"></div>
       <div id="timeline"></div>
 
-      <p style="font-size:0.82rem; color:var(--muted); margin:12px 0 4px;">
-        <strong>Tip:</strong> Drag any purple lyric block left/right or resize its edges on the waveform to fine-tune sync. Bright red lines are Beat 1 of each bar. Click any word below to jump to it.
-      </p>
-      <div class="word-list" id="wordList"></div>
+      <div class="legend">
+        <span><i class="dot" style="background:rgba(239,68,68,0.85)"></i>Beat 1 (Bar)</span>
+        <span><i class="dot" style="background:rgba(99,102,241,0.5)"></i>Words (drag/resize)</span>
+        <span><i class="dot" style="background:rgba(16,185,129,0.55)"></i>Sustained Vowels (AI, E, O, U)</span>
+        <span><i class="dot" style="background:rgba(245,158,11,0.45)"></i>Quick Consonants (MBP, FV, etc)</span>
+      </div>
+
+      <!-- Roll-up Word List -->
+      <details class="collapsible" id="wordPanel">
+        <summary><span id="wordPanelTitle">Word Timings (click to expand / roll up)</span></summary>
+        <div class="word-list" id="wordList"></div>
+      </details>
+
+      <!-- Live xLights LED Show Preview & Feed Patch Panel -->
+      <div class="viz-panel">
+        <div class="viz-header">
+          <div>
+            <strong>Live xLights LED Preview</strong>
+            <label style="display:inline-flex; align-items:center; gap:6px; margin:0 0 0 14px; font-size:0.8rem; cursor:pointer;">
+              <input type="checkbox" id="showVizLabels" checked /> Show prop &amp; feed labels
+            </label>
+          </div>
+          <span class="viz-readout" id="vizReadout">Word: — | Phoneme: rest</span>
+        </div>
+        <canvas id="ledCanvas" width="900" height="370"></canvas>
+
+        <!-- xLights Prop Arrangement & Feed Routing -->
+        <div class="patch-grid">
+          <div class="patch-card">
+            <div class="prop-title">Roofline (Top Eaves)</div>
+            <div class="prop-sub">xLights: Single/Poly Line • Effect: On</div>
+            <select id="feedRoof">
+              <option value="beats" selected>Feed: Beats (All)</option>
+              <option value="beat1">Feed: Beat 1 Only (Bars)</option>
+              <option value="drums">Feed: Drums</option>
+              <option value="bass">Feed: Bass</option>
+              <option value="off">Off</option>
+            </select>
+          </div>
+          <div class="patch-card">
+            <div class="prop-title">Mini-Trees (Left &amp; Right)</div>
+            <div class="prop-sub">xLights: Tree 180/360 • Effect: On</div>
+            <select id="feedTrees">
+              <option value="drums" selected>Feed: Drums</option>
+              <option value="beats">Feed: Beats (All)</option>
+              <option value="beat1">Feed: Beat 1 Only (Bars)</option>
+              <option value="bass">Feed: Bass</option>
+              <option value="off">Off</option>
+            </select>
+          </div>
+          <div class="patch-card">
+            <div class="prop-title">4 Yard Arches (Bottom)</div>
+            <div class="prop-sub">xLights: Arches Group • Effect: Chase/On</div>
+            <select id="feedArches">
+              <option value="bass" selected>Feed: Bass</option>
+              <option value="beats">Feed: Beats (All)</option>
+              <option value="beat1">Feed: Beat 1 Only (Bars)</option>
+              <option value="drums">Feed: Drums</option>
+              <option value="off">Off</option>
+            </select>
+          </div>
+          <div class="patch-card">
+            <div class="prop-title">Singing Face (Center)</div>
+            <div class="prop-sub">xLights: Faces Effect • Preston Blair</div>
+            <div class="patch-locked" id="faceFeedLabel">Feed: Lyrics (3-Layer Phonemes)</div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -145,13 +290,321 @@
     import RegionsPlugin from 'https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.esm.js';
     import TimelinePlugin from 'https://unpkg.com/wavesurfer.js@7/dist/plugins/timeline.esm.js';
 
+    const VOWELS = new Set(['AI', 'E', 'O', 'U']);
     let ws = null;
     let wsRegions = null;
     let state = null;
     let showBeats = true;
+    let showPhonemes = true;
+    let timerInterval = null;
+    let rafId = null;
 
     const statusText = document.getElementById('statusText');
+    const progressBox = document.getElementById('progressBox');
+    const progressFill = document.getElementById('progressFill');
+    const progressMeta = document.getElementById('progressMeta');
+    const stepsGrid = document.getElementById('stepsGrid');
     const workspace = document.getElementById('workspace');
+    const xsqInfo = document.getElementById('xsqInfo');
+    const trackSelect = document.getElementById('trackSelect');
+    const trackNameInput = document.getElementById('trackName');
+    const canvas = document.getElementById('ledCanvas');
+    const ctx = canvas.getContext('2d');
+    const vizReadout = document.getElementById('vizReadout');
+
+    const FEED_NAMES = {
+      beats: 'Beats',
+      beat1: 'Beat 1',
+      drums: 'Drums',
+      bass: 'Bass',
+      off: 'Off',
+    };
+
+    function getFeedList(feedKey) {
+      if (!state || feedKey === 'off') return [];
+      if (feedKey === 'beats') return state.beats || [];
+      if (feedKey === 'beat1') return (state.beats || []).filter((b) => b.label === '1');
+      if (feedKey === 'drums') return (state.drums && state.drums.length) ? state.drums : (state.beats || []);
+      if (feedKey === 'bass') return (state.bass && state.bass.length) ? state.bass : (state.beats || []);
+      return [];
+    }
+
+    function drawTag(x, y, text) {
+      ctx.save();
+      ctx.font = '600 11px system-ui, sans-serif';
+      const w = ctx.measureText(text).width + 12;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, y - 9, w, 18, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, x, y);
+      ctx.restore();
+    }
+
+    function drawBulb(x, y, r, color, glow = 12) {
+      ctx.save();
+      ctx.shadowBlur = glow;
+      ctx.shadowColor = color;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawPixelArc(cx, cy, rx, ry, startAngle, endAngle, count, r, color, glow = 10) {
+      for (let i = 0; i < count; i++) {
+        const t = count === 1 ? 0.5 : i / (count - 1);
+        const a = startAngle + t * (endAngle - startAngle);
+        drawBulb(cx + Math.cos(a) * rx, cy + Math.sin(a) * ry, r, color, glow);
+      }
+    }
+
+    function drawPixelLine(x1, y1, x2, y2, count, r, color, glow = 10) {
+      for (let i = 0; i < count; i++) {
+        const t = count === 1 ? 0.5 : i / (count - 1);
+        drawBulb(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, r, color, glow);
+      }
+    }
+
+    function drawMouth(cx, cy, phoneme) {
+      const lip = '#f43f5e';
+      const inner = '#fbbf24';
+      const teeth = '#f8fafc';
+      switch (phoneme) {
+        case 'AI':
+          drawPixelArc(cx, cy + 4, 34, 24, 0, Math.PI * 2, 22, 3.6, lip, 14);
+          drawPixelArc(cx, cy + 14, 16, 8, 0, Math.PI, 6, 2.8, inner, 8);
+          break;
+        case 'E':
+          drawPixelLine(cx - 34, cy - 4, cx + 34, cy - 4, 10, 3.4, lip, 12);
+          drawPixelArc(cx, cy - 2, 34, 16, 0.1, Math.PI - 0.1, 12, 3.4, lip, 12);
+          drawPixelLine(cx - 22, cy + 2, cx + 22, cy + 2, 7, 2.6, teeth, 8);
+          break;
+        case 'O':
+          drawPixelArc(cx, cy + 4, 20, 22, 0, Math.PI * 2, 16, 3.6, lip, 14);
+          break;
+        case 'U':
+          drawPixelArc(cx, cy + 4, 12, 13, 0, Math.PI * 2, 11, 3.6, lip, 14);
+          break;
+        case 'WQ':
+          drawPixelArc(cx, cy + 4, 9, 10, 0, Math.PI * 2, 9, 3.6, lip, 14);
+          break;
+        case 'FV':
+          drawPixelLine(cx - 26, cy - 2, cx + 26, cy - 2, 8, 3.2, teeth, 10);
+          drawPixelArc(cx, cy + 2, 26, 8, 0.15, Math.PI - 0.15, 9, 3.4, lip, 12);
+          break;
+        case 'L':
+          drawPixelArc(cx, cy + 4, 28, 18, 0, Math.PI * 2, 18, 3.4, lip, 12);
+          drawPixelArc(cx, cy + 2, 12, 6, Math.PI, Math.PI * 2, 5, 3.0, inner, 10);
+          break;
+        case 'MBP':
+          drawPixelLine(cx - 26, cy + 4, cx + 26, cy + 4, 10, 3.6, lip, 12);
+          break;
+        case 'etc':
+          drawPixelLine(cx - 26, cy - 1, cx + 26, cy - 1, 9, 3.2, lip, 10);
+          drawPixelLine(cx - 26, cy + 8, cx + 26, cy + 8, 9, 3.2, lip, 10);
+          break;
+        default:
+          drawPixelArc(cx, cy - 2, 26, 10, 0.25, Math.PI - 0.25, 10, 3.2, '#9f1239', 6);
+      }
+    }
+
+    function drawMiniTree(cx, baseY, height, width, active, color) {
+      const rows = 6;
+      for (let r = 0; r < rows; r++) {
+        const y = baseY - (r / (rows - 1)) * height;
+        const halfW = (1 - r / rows) * (width / 2);
+        const bulbs = Math.max(1, rows - r);
+        const c = active ? color : '#14532d';
+        drawPixelLine(cx - halfW, y, cx + halfW, y, bulbs, active ? 3.5 : 2.5, c, active ? 14 : 3);
+      }
+      drawBulb(cx, baseY - height - 8, active ? 4.5 : 3, active ? '#fef08a' : '#422006', active ? 16 : 2);
+    }
+
+    function getHitIntensity(list, nowMs, decayMs = 180) {
+      if (!list || !list.length) return { intensity: 0, item: null, idx: -1 };
+      for (let i = list.length - 1; i >= 0; i--) {
+        const d = nowMs - list[i].start;
+        if (d >= 0 && d <= decayMs) {
+          return { intensity: 1 - d / decayMs, item: list[i], idx: i };
+        }
+        if (list[i].start < nowMs - decayMs) break;
+      }
+      return { intensity: 0, item: null, idx: -1 };
+    }
+
+    function drawLedScene() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const nowMs = ws ? ws.getCurrentTime() * 1000 : 0;
+      const showLabels = document.getElementById('showVizLabels').checked;
+
+      let activeWord = '—';
+      let activePhoneme = 'rest';
+      if (state) {
+        const w = state.words.find((x) => nowMs >= x.start && nowMs <= x.end);
+        if (w) activeWord = w.label;
+        const p = (state.phonemes || []).find((x) => nowMs >= x.start && nowMs <= x.end);
+        if (p) activePhoneme = p.label;
+      }
+      vizReadout.textContent = `Word: ${activeWord}  |  Phoneme: ${activePhoneme}`;
+
+      const roofKey = document.getElementById('feedRoof').value;
+      const treeKey = document.getElementById('feedTrees').value;
+      const archKey = document.getElementById('feedArches').value;
+
+      const roofHit = getHitIntensity(getFeedList(roofKey), nowMs, 220);
+      const treeHit = getHitIntensity(getFeedList(treeKey), nowMs, 170);
+      const archHit = getHitIntensity(getFeedList(archKey), nowMs, 240);
+
+      // 1. Roofline
+      const isBeat1 = roofHit.item && roofHit.item.label === '1';
+      const roofColor = roofHit.intensity > 0.2
+        ? (isBeat1 ? '#ffffff' : '#38bdf8')
+        : '#1e3a8a';
+      drawPixelLine(40, 34, 450, 14, 18, roofHit.intensity > 0.2 ? 3.8 : 2.6, roofColor, roofHit.intensity > 0.2 ? 14 : 4);
+      drawPixelLine(450, 14, 860, 34, 18, roofHit.intensity > 0.2 ? 3.8 : 2.6, roofColor, roofHit.intensity > 0.2 ? 14 : 4);
+
+      // 2. Left & Right Mini-Trees
+      const treeActive = treeHit.intensity > 0.25;
+      drawMiniTree(150, 235, 115, 86, treeActive, '#22c55e');
+      drawMiniTree(750, 235, 115, 86, treeActive, '#22c55e');
+
+      // 3. Center Singing Face
+      const fcx = 450, fcy = 158;
+      drawPixelArc(fcx, fcy, 84, 88, 0, Math.PI * 2, 34, 3.2, '#4ade80', 10);
+      const blinking = (Math.floor(nowMs / 160) % 25) === 0;
+      if (blinking) {
+        drawPixelLine(fcx - 42, fcy - 24, fcx - 18, fcy - 24, 5, 3.2, '#f8fafc', 10);
+        drawPixelLine(fcx + 18, fcy - 24, fcx + 42, fcy - 24, 5, 3.2, '#f8fafc', 10);
+      } else {
+        drawPixelArc(fcx - 30, fcy - 24, 12, 14, 0, Math.PI * 2, 10, 3.2, '#f8fafc', 12);
+        drawPixelArc(fcx + 30, fcy - 24, 12, 14, 0, Math.PI * 2, 10, 3.2, '#f8fafc', 12);
+        drawBulb(fcx - 30, fcy - 22, 3.2, '#38bdf8', 10);
+        drawBulb(fcx + 30, fcy - 22, 3.2, '#38bdf8', 10);
+      }
+      drawMouth(fcx, fcy + 26, activePhoneme);
+
+      // 4. Four Yard Arches
+      const archCenters = [145, 348, 552, 755];
+      const activeArch = archHit.idx >= 0 ? (archHit.idx % 4) : -1;
+      archCenters.forEach((ax, i) => {
+        const lit = archHit.intensity > 0.2 && (i === activeArch || i === (activeArch + 2) % 4);
+        const col = lit ? (i % 2 === 0 ? '#a855f7' : '#ec4899') : '#3b0764';
+        drawPixelArc(ax, 342, 76, 56, Math.PI, Math.PI * 2, 15, lit ? 3.8 : 2.6, col, lit ? 14 : 3);
+      });
+
+      // On-canvas HUD labels
+      if (showLabels) {
+        drawTag(450, 44, `ROOFLINE ← ${FEED_NAMES[roofKey]}`);
+        drawTag(150, 256, `MINI-TREE L ← ${FEED_NAMES[treeKey]}`);
+        drawTag(750, 256, `MINI-TREE R ← ${FEED_NAMES[treeKey]}`);
+        drawTag(450, 260, `SINGING FACE ← ${state ? state.track_name : 'Lyrics'}`);
+        drawTag(450, 358, `4 ARCHES ← ${FEED_NAMES[archKey]}`);
+      }
+
+      rafId = requestAnimationFrame(drawLedScene);
+    }
+
+    function startVisualizer() {
+      if (rafId) cancelAnimationFrame(rafId);
+      drawLedScene();
+    }
+
+    // --- UI & Progress ---
+    function renderSteps(steps) {
+      if (!steps) return;
+      stepsGrid.innerHTML = '';
+      steps.forEach((s) => {
+        const badge = s.status === 'done' ? '✓ 100%'
+          : s.status === 'skipped' ? 'Skipped'
+          : s.status === 'error' ? 'Error'
+          : `${s.progress}%`;
+
+        const card = document.createElement('div');
+        card.className = `step-card ${s.status}`;
+        card.innerHTML = `
+          <div class="step-top"><span>${s.label}</span><span>${badge}</span></div>
+          <div class="step-detail" title="${s.detail}">${s.detail}</div>
+          <div class="step-bar"><div class="step-bar-fill" style="width:${s.progress}%"></div></div>
+        `;
+        stepsGrid.appendChild(card);
+      });
+    }
+
+    document.getElementById('xsqFile').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) {
+        xsqInfo.classList.add('hidden');
+        trackSelect.classList.add('hidden');
+        trackNameInput.classList.remove('hidden');
+        trackNameInput.value = 'Auto';
+        return;
+      }
+
+      const fd = new FormData();
+      fd.append('xsq', file);
+      xsqInfo.classList.remove('hidden');
+      xsqInfo.textContent = 'Inspecting .xsq sequence...';
+
+      try {
+        const res = await fetch('/api/inspect-xsq', { method: 'POST', body: fd });
+        if (!res.ok) throw new Error(await res.text());
+        const info = await res.json();
+
+        const facesSummary = info.faces_tracks.length
+          ? `Faces linked to: <strong>${info.faces_tracks.join(', ')}</strong>`
+          : 'No Faces effects detected';
+
+        xsqInfo.innerHTML =
+          `<strong>Sequence Detected:</strong> ${info.frame_ms}ms grid • ` +
+          `${info.timing_tracks.length} timing track(s) • ${facesSummary}` +
+          (info.media_file ? ` • Original MP3: <code>${info.media_file}</code>` : '');
+
+        trackSelect.innerHTML = '';
+        info.timing_tracks.forEach((t) => {
+          const opt = document.createElement('option');
+          opt.value = t.name;
+          opt.textContent = `${t.name} (${t.layers}L${t.linked_to_faces ? ' ★ Faces' : ''})`;
+          if (t.name === info.recommended_track) opt.selected = true;
+          trackSelect.appendChild(opt);
+        });
+
+        const customOpt = document.createElement('option');
+        customOpt.value = '__custom__';
+        customOpt.textContent = '+ Create / type new track name...';
+        trackSelect.appendChild(customOpt);
+
+        trackSelect.classList.remove('hidden');
+        if (info.timing_tracks.length > 0) {
+          trackNameInput.value = trackSelect.value;
+          trackNameInput.classList.add('hidden');
+        } else {
+          trackSelect.value = '__custom__';
+          trackNameInput.value = info.recommended_track || 'Lyrics';
+          trackNameInput.classList.remove('hidden');
+        }
+      } catch (err) {
+        xsqInfo.textContent = 'Could not read .xsq: ' + err.message;
+      }
+    });
+
+    trackSelect.addEventListener('change', () => {
+      if (trackSelect.value === '__custom__') {
+        trackNameInput.classList.remove('hidden');
+        trackNameInput.value = 'Lyrics';
+        trackNameInput.focus();
+      } else {
+        trackNameInput.classList.add('hidden');
+        trackNameInput.value = trackSelect.value;
+      }
+    });
 
     function renderRegions() {
       if (!wsRegions || !state) return;
@@ -162,7 +615,22 @@
           wsRegions.addRegion({
             id: `beat-${i}`,
             start: b.start / 1000,
-            color: b.label === '1' ? 'rgba(239, 68, 68, 0.85)' : 'rgba(239, 68, 68, 0.35)',
+            color: b.label === '1' ? 'rgba(239, 68, 68, 0.85)' : 'rgba(239, 68, 68, 0.3)',
+            drag: false,
+            resize: false,
+          });
+        });
+      }
+
+      if (showPhonemes && state.phonemes) {
+        state.phonemes.forEach((p, i) => {
+          const isVowel = VOWELS.has(p.label);
+          wsRegions.addRegion({
+            id: `ph-${i}`,
+            start: p.start / 1000,
+            end: p.end / 1000,
+            content: p.label,
+            color: isVowel ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.25)',
             drag: false,
             resize: false,
           });
@@ -175,12 +643,14 @@
           start: w.start / 1000,
           end: w.end / 1000,
           content: w.label,
-          color: 'rgba(99, 102, 241, 0.35)',
+          color: 'rgba(99, 102, 241, 0.28)',
           drag: true,
           resize: true,
         });
       });
 
+      document.getElementById('wordPanelTitle').textContent =
+        `Word Timings (${state.words.length} words — click to expand / roll up)`;
       const wordList = document.getElementById('wordList');
       wordList.innerHTML = '';
       state.words.forEach((w) => {
@@ -194,13 +664,20 @@
 
     function nudgeLyrics(deltaMs) {
       if (!state) return;
-      const shift = (arr) => arr.forEach((item) => {
+      const shift = (arr) => arr && arr.forEach((item) => {
         item.start = Math.max(0, item.start + deltaMs);
         item.end = Math.max(item.start + state.frame_ms, item.end + deltaMs);
       });
       shift(state.words);
       shift(state.phrases);
+      shift(state.phonemes);
       renderRegions();
+    }
+
+    function formatElapsed(sec) {
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${m}:${s}`;
     }
 
     document.getElementById('uploadForm').addEventListener('submit', async (e) => {
@@ -214,12 +691,23 @@
       if (xsq) formData.append('xsq', xsq);
       formData.append('model_size', document.getElementById('modelSize').value);
       formData.append('beats_per_bar', document.getElementById('beatsPerBar').value);
-      formData.append('track_name', document.getElementById('trackName').value || 'Auto');
+      formData.append('track_name', trackNameInput.value || 'Auto');
       formData.append('use_demucs', document.getElementById('useDemucs').checked ? 'true' : 'false');
 
       const btn = document.getElementById('analyzeBtn');
       btn.disabled = true;
+      progressBox.classList.remove('hidden');
+      progressFill.style.width = '2%';
+      stepsGrid.innerHTML = '';
       statusText.textContent = 'Uploading file...';
+
+      const startTime = Date.now();
+      let currentPct = 2;
+      clearInterval(timerInterval);
+      timerInterval = setInterval(() => {
+        const elapsed = Math.floor((Date.now() - startTime) / 1000);
+        progressMeta.textContent = `${currentPct}% • ${formatElapsed(elapsed)}`;
+      }, 500);
 
       try {
         const startRes = await fetch('/api/analyze', { method: 'POST', body: formData });
@@ -227,16 +715,17 @@
         const { job_id } = await startRes.json();
 
         while (true) {
-          await new Promise((r) => setTimeout(r, 2000));
+          await new Promise((r) => setTimeout(r, 1500));
           const statusRes = await fetch(`/api/status/${job_id}`);
           if (!statusRes.ok) throw new Error(`Status check failed (${statusRes.status})`);
           const job = await statusRes.json();
 
+          currentPct = job.progress ?? currentPct;
+          progressFill.style.width = `${currentPct}%`;
           statusText.textContent = job.message;
+          renderSteps(job.steps);
 
-          if (job.status === 'error') {
-            throw new Error(job.message);
-          }
+          if (job.status === 'error') throw new Error(job.message);
           if (job.status === 'done') {
             state = job.result;
             break;
@@ -244,8 +733,11 @@
         }
 
         workspace.classList.remove('hidden');
+        const sigLabel = `${state.beats_per_bar}/bar${state.auto_sig ? ' auto' : ''}`;
         document.getElementById('metaBadge').textContent =
-          `${state.bpm} BPM (${state.beats_per_bar}/bar) • ${state.frame_ms}ms • Track: "${state.track_name}" • ${state.words.length} words • ${state.has_xsq ? 'Re-sync' : 'New'}`;
+          `${state.bpm} BPM (${sigLabel}) • ${state.frame_ms}ms • Track: "${state.track_name}" • ${state.words.length} words`;
+        document.getElementById('faceFeedLabel').textContent =
+          `Feed: "${state.track_name}" (3-Layer Phonemes)`;
 
         if (ws) ws.destroy();
         wsRegions = RegionsPlugin.create();
@@ -254,13 +746,16 @@
           waveColor: '#475569',
           progressColor: '#818cf8',
           cursorColor: '#f8fafc',
-          height: 150,
-          minPxPerSec: 60,
+          height: 160,
+          minPxPerSec: 80,
           plugins: [wsRegions, TimelinePlugin.create({ container: '#timeline' })],
         });
 
         ws.load(state.audio_url);
-        ws.on('ready', () => renderRegions());
+        ws.on('ready', () => {
+          renderRegions();
+          startVisualizer();
+        });
 
         wsRegions.on('region-updated', (region) => {
           if (region.id.startsWith('word-')) {
@@ -275,6 +770,7 @@
       } catch (err) {
         statusText.textContent = 'Error: ' + err.message;
       } finally {
+        clearInterval(timerInterval);
         btn.disabled = false;
       }
     });
@@ -286,6 +782,11 @@
     document.getElementById('toggleBeats').onclick = (e) => {
       showBeats = !showBeats;
       e.target.textContent = showBeats ? 'Hide Beats' : 'Show Beats';
+      renderRegions();
+    };
+    document.getElementById('togglePhonemes').onclick = (e) => {
+      showPhonemes = !showPhonemes;
+      e.target.textContent = showPhonemes ? 'Hide Phonemes' : 'Show Phonemes';
       renderRegions();
     };
 
