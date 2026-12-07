@@ -12,13 +12,21 @@
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
     .container { max-width: 1200px; margin: 0 auto; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
     h1 { margin: 0 0 6px; font-size: 1.6rem; }
-    .subtitle { color: var(--muted); margin: 0 0 24px; font-size: 0.95rem; }
+    .subtitle { color: var(--muted); margin: 0; font-size: 0.95rem; }
+    .gh-link {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: #1e293b; color: var(--text); text-decoration: none;
+      border: 1px solid var(--border); padding: 8px 14px; border-radius: 8px;
+      font-size: 0.85rem; font-weight: 600;
+    }
+    .gh-link:hover { border-color: var(--accent); }
     .card {
       background: var(--card); border: 1px solid var(--border);
       border-radius: 12px; padding: 20px; margin-bottom: 20px;
     }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
     label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
     input[type="file"], input[type="text"], select {
       width: 100%; padding: 10px; background: #0f172a; color: var(--text);
@@ -51,8 +59,15 @@
 </head>
 <body>
   <div class="container">
-    <h1>xLights Sync Studio</h1>
-    <p class="subtitle">Drop an MP3 (and optional .xsq to re-sync) to separate stems, detect beats, align lyrics on a waveform, and export xLights files.</p>
+    <div class="header">
+      <div>
+        <h1>xLights Sync Studio</h1>
+        <p class="subtitle">Drop an MP3 (and optional .xsq to re-sync) to separate stems, detect beats, align lyrics on a waveform, and export xLights files.</p>
+      </div>
+      <a class="gh-link" href="https://github.com/gadget78/xlights-studio" target="_blank" rel="noopener noreferrer">
+        GitHub Repo ↗
+      </a>
+    </div>
 
     <div class="card">
       <form id="uploadForm">
@@ -62,7 +77,7 @@
             <input type="file" id="mp3File" accept=".mp3,audio/*" required />
           </div>
           <div>
-            <label>Existing Sequence (.xsq — optional for re-sync)</label>
+            <label>Existing Sequence (.xsq — optional)</label>
             <input type="file" id="xsqFile" accept=".xsq" />
           </div>
           <div>
@@ -75,8 +90,18 @@
             </select>
           </div>
           <div>
+            <label>Time Signature</label>
+            <select id="beatsPerBar">
+              <option value="4" selected>4/4 (Standard - 4 beats)</option>
+              <option value="3">3/4 (Waltz - 3 beats)</option>
+              <option value="6">6/8 (Compound - 6 beats)</option>
+              <option value="2">2/4 (March - 2 beats)</option>
+              <option value="5">5/4 (5 beats)</option>
+            </select>
+          </div>
+          <div>
             <label>Lyric Track Name</label>
-            <input type="text" id="trackName" value="Lyrics" />
+            <input type="text" id="trackName" value="Auto" placeholder="Auto (detect from .xsq)" />
           </div>
         </div>
         <div style="margin-top: 14px;">
@@ -109,7 +134,7 @@
       <div id="timeline"></div>
 
       <p style="font-size:0.82rem; color:var(--muted); margin:12px 0 4px;">
-        <strong>Tip:</strong> Drag any purple lyric block left/right or resize its edges on the waveform to fine-tune sync. Red lines are detected beats. Click any word below to jump to it.
+        <strong>Tip:</strong> Drag any purple lyric block left/right or resize its edges on the waveform to fine-tune sync. Bright red lines are Beat 1 of each bar. Click any word below to jump to it.
       </p>
       <div class="word-list" id="wordList"></div>
     </div>
@@ -188,7 +213,8 @@
       const xsq = document.getElementById('xsqFile').files[0];
       if (xsq) formData.append('xsq', xsq);
       formData.append('model_size', document.getElementById('modelSize').value);
-      formData.append('track_name', document.getElementById('trackName').value || 'Lyrics');
+      formData.append('beats_per_bar', document.getElementById('beatsPerBar').value);
+      formData.append('track_name', document.getElementById('trackName').value || 'Auto');
       formData.append('use_demucs', document.getElementById('useDemucs').checked ? 'true' : 'false');
 
       const btn = document.getElementById('analyzeBtn');
@@ -219,7 +245,7 @@
 
         workspace.classList.remove('hidden');
         document.getElementById('metaBadge').textContent =
-          `${state.bpm} BPM • ${state.frame_ms}ms • ${state.words.length} words • ${state.drums.length} drum hits • ${state.has_xsq ? 'Re-sync' : 'New'}`;
+          `${state.bpm} BPM (${state.beats_per_bar}/bar) • ${state.frame_ms}ms • Track: "${state.track_name}" • ${state.words.length} words • ${state.has_xsq ? 'Re-sync' : 'New'}`;
 
         if (ws) ws.destroy();
         wsRegions = RegionsPlugin.create();

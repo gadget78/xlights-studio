@@ -44,6 +44,13 @@ CMU_TO_XLIGHTS = {
     "W":  "WQ", "R":  "WQ",
 }
 
+# Singing-weighted phoneme durations: singers sustain vowels, not consonants
+PHONEME_WEIGHTS = {
+    "AI": 3.0, "E": 3.0, "O": 3.0, "U": 3.0,
+    "L": 1.2, "WQ": 1.2, "FV": 1.0,
+    "MBP": 0.7, "etc": 0.7,
+}
+
 
 class TimingItem(BaseModel):
     label: str
@@ -76,6 +83,29 @@ def prettify_xml(elem: ET.Element) -> str:
     return "\n".join([line for line in pretty.splitlines() if line.strip()])
 
 
+def detect_lyric_track_name(root: ET.Element) -> str:
+    """Detect the existing lyric track linked to Faces effects or a 3-layer timing track."""
+    # 1. Check EffectDB for Faces effects referencing a timing track
+    for eff in root.findall("./EffectDB/Effect"):
+        if eff.text and "E_CHOICE_Faces_TimingTrack=" in eff.text:
+            match = re.search(r"E_CHOICE_Faces_TimingTrack=([^,]+)", eff.text)
+            if match:
+                detected = match.group(1).strip()
+                if detected:
+                    logger.info(f"Auto-detected Faces lyric track from EffectDB: '{detected}'")
+                    return detected
+
+    # 2. Fallback: find any timing element with 3 EffectLayers (Phrases, Words, Phonemes)
+    for el in root.findall("./ElementEffects/Element[@type='timing']"):
+        if len(el.findall("EffectLayer")) >= 3:
+            name = el.get("name", "").strip()
+            if name:
+                logger.info(f"Auto-detected 3-layer lyric track: '{name}'")
+                return name
+
+    return "Lyrics"
+
+
 def word_to_phonemes(word: str) -> List[str]:
     clean = re.sub(r"[^a-zA-Z]", "", word).lower()
     if not clean:
@@ -88,18 +118,31 @@ def word_to_phonemes(word: str) -> List[str]:
 
 
 def build_phonemes(words: List[TimingItem], frame_ms: int = 50) -> List[TimingItem]:
+    """Distribute phonemes across each word using singing-weighted vowel durations."""
     phonemes = []
     for w in words:
-        if w.end <= w.start:
+        total_ms = w.end - w.start
+        if total_ms <= 0:
             continue
+
         p_shapes = word_to_phonemes(w.label)
-        step = max(frame_ms, (w.end - w.start) // len(p_shapes))
+        weights = [PHONEME_WEIGHTS.get(shape, 1.0) for shape in p_shapes]
+        total_weight = sum(weights)
+
         curr = w.start
-        for idx, shape in enumerate(p_shapes):
-            nxt = w.end if idx == len(p_shapes) - 1 else min(w.end, curr + step)
+        for idx, (shape, weight) in enumerate(zip(p_shapes, weights)):
+            if idx == len(p_shapes) - 1:
+                nxt = w.end
+            else:
+                dur = max(frame_ms, int(round((total_ms * (weight / total_weight)) / frame_ms) * frame_ms))
+                nxt = min(w.end, curr + dur)
+
             if nxt > curr:
                 phonemes.append(TimingItem(label=shape, start=curr, end=nxt))
-            curr = nxt
+                curr = nxt
+            if curr >= w.end:
+                break
+
     return phonemes
 
 
@@ -138,7 +181,8 @@ def run_demucs_stems(mp3_path: str, job_dir: str, frame_ms: int = 50):
 
 def process_job(
     job_id: str, job_dir: str, orig_base: str, raw_mp3: str, cbr_mp3: str,
-    frame_ms: int, has_xsq: bool, model_size: str, track_name: str, use_demucs: bool
+    frame_ms: int, has_xsq: bool, model_size: str, track_name: str,
+    use_demucs: bool, beats_per_bar: int
 ):
     try:
         update_job(job_id, "running", "Step 1/4: Converting MP3 to 192k CBR with FFmpeg...")
@@ -149,7 +193,7 @@ def process_job(
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg failed: {proc.stderr[-400:]}")
 
-        update_job(job_id, "running", "Step 2/4: Detecting beats & BPM with librosa...")
+        update_job(job_id, "running", f"Step 2/4: Detecting beats ({beats_per_bar} beats/bar) with librosa...")
         y, sr = librosa.load(cbr_mp3, sr=None)
         duration = float(librosa.get_duration(y=y, sr=sr))
         tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
@@ -160,7 +204,7 @@ def process_job(
             start = snap_ms(beat_times[i], frame_ms)
             end = snap_ms(beat_times[i + 1], frame_ms) if i + 1 < len(beat_times) else snap_ms(duration, frame_ms)
             if end > start:
-                beats.append({"label": str((i % 4) + 1), "start": start, "end": end})
+                beats.append({"label": str((i % beats_per_bar) + 1), "start": start, "end": end})
 
         whisper_input = cbr_mp3
         drums, bass = [], []
@@ -199,6 +243,7 @@ def process_job(
             "duration": duration,
             "bpm": round(float(tempo[0]) if hasattr(tempo, "__len__") else float(tempo), 1),
             "frame_ms": frame_ms,
+            "beats_per_bar": beats_per_bar,
             "has_xsq": has_xsq,
             "track_name": track_name,
             "beats": beats,
@@ -332,8 +377,9 @@ async def analyze_audio(
     mp3: UploadFile = File(...),
     xsq: Optional[UploadFile] = File(None),
     model_size: str = Form("base"),
-    track_name: str = Form("Lyrics"),
+    track_name: str = Form("Auto"),
     use_demucs: bool = Form(True),
+    beats_per_bar: int = Form(4),
 ):
     job_id = str(uuid.uuid4())[:8]
     job_dir = os.path.join(JOBS_DIR, job_id)
@@ -348,6 +394,8 @@ async def analyze_audio(
 
     frame_ms = 50
     has_xsq = False
+    resolved_track_name = track_name.strip()
+
     if xsq and xsq.filename:
         xsq_path = os.path.join(job_dir, "original.xsq")
         with open(xsq_path, "wb") as f:
@@ -358,17 +406,27 @@ async def analyze_audio(
             t_node = root.find("./head/sequenceTiming")
             if t_node is not None and t_node.text:
                 frame_ms = int(re.search(r"\d+", t_node.text).group())
-        except Exception:
+            if not resolved_track_name or resolved_track_name.lower() == "auto":
+                resolved_track_name = detect_lyric_track_name(root)
+        except Exception as e:
+            logger.warning(f"Could not parse .xsq metadata: {e}")
             frame_ms = 50
+
+    if not resolved_track_name or resolved_track_name.lower() == "auto":
+        resolved_track_name = "Lyrics"
 
     with open(os.path.join(job_dir, "meta.txt"), "w") as f:
         f.write(f"{orig_base}\n{frame_ms}\n{has_xsq}")
 
-    update_job(job_id, "queued", f"Upload received ({mp3.filename}). Starting...")
+    update_job(job_id, "queued", f"Upload received ({mp3.filename}). Target lyric track: '{resolved_track_name}'. Starting...")
 
     thread = threading.Thread(
         target=process_job,
-        args=(job_id, job_dir, orig_base, raw_mp3, cbr_mp3, frame_ms, has_xsq, model_size, track_name, use_demucs),
+        args=(
+            job_id, job_dir, orig_base, raw_mp3, cbr_mp3,
+            frame_ms, has_xsq, model_size, resolved_track_name,
+            use_demucs, max(1, beats_per_bar)
+        ),
         daemon=True,
     )
     thread.start()
